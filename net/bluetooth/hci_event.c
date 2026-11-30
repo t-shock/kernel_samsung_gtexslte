@@ -580,9 +580,6 @@ static void hci_cc_read_buffer_size(struct hci_dev *hdev, struct sk_buff *skb)
 		hdev->sco_pkts = 8;
 	}
 
-	if (!read_voice_setting_capable(hdev))
-		hdev->sco_pkts = 0;
-
 	hdev->acl_cnt = hdev->acl_pkts;
 	hdev->sco_cnt = hdev->sco_pkts;
 
@@ -3536,9 +3533,8 @@ static void hci_disconn_phylink_complete_evt(struct hci_dev *hdev,
 	hci_dev_lock(hdev);
 
 	hcon = hci_conn_hash_lookup_handle(hdev, ev->phy_handle);
-	if (hcon && hcon->type == AMP_LINK) {
+	if (hcon) {
 		hcon->state = BT_CLOSED;
-		hci_disconn_cfm(hcon, ev->reason);
 		hci_conn_del(hcon);
 	}
 
