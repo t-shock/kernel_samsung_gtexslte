@@ -12,6 +12,8 @@
 
 
 #include <linux/battery/sec_battery.h>
+
+#define CHARGE_LIMIT_HYST 5	/* T285: resume charging this many % below the limit */
 #if defined(CONFIG_MACH_CORSICA_VE) || defined(CONFIG_MACH_VIVALTO)
 extern int get_hw_rev();
 #endif
@@ -100,6 +102,7 @@ static struct device_attribute sec_battery_attrs[] = {
 #endif
 	SEC_BATTERY_ATTR(hmt_ta_connected),
 	SEC_BATTERY_ATTR(hmt_ta_charge),
+	SEC_BATTERY_ATTR(batt_charge_limit),
 };
 
 static enum power_supply_property sec_battery_props[] = {
@@ -2698,6 +2701,42 @@ continue_monitor:
 			"%s: battery->stability_test(%d), battery->eng_not_full_status(%d)\n",
 			__func__, battery->stability_test, battery->eng_not_full_status);
 #endif
+	/*
+	 * T285: user charge limit. Same mechanism as store mode (demo units that stay
+	 * plugged in): stop charging at charge_limit, resume CHARGE_LIMIT_HYST below it.
+	 * Re-checked every monitor cycle, so cable re-plugs or recharge logic that turn
+	 * charging back on above the limit are undone.
+	 */
+	if (!lpcharge && battery->cable_type != POWER_SUPPLY_TYPE_BATTERY &&
+	    battery->charge_limit > 0) {
+		if (battery->capacity >= battery->charge_limit &&
+		    (battery->status == POWER_SUPPLY_STATUS_CHARGING ||
+		     battery->status == POWER_SUPPLY_STATUS_FULL)) {
+			dev_info(battery->dev, "%s: charge limit %d%% reached (%d%%), pausing charging\n",
+				__func__, battery->charge_limit, battery->capacity);
+			sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_DISCHARGING);
+			sec_bat_set_charge(battery, false);
+			battery->charge_limit_stopped = true;
+		} else if (battery->charge_limit_stopped &&
+			   battery->capacity <= battery->charge_limit - CHARGE_LIMIT_HYST &&
+			   battery->status == POWER_SUPPLY_STATUS_DISCHARGING) {
+			dev_info(battery->dev, "%s: below charge limit window (%d%%), resuming charging\n",
+				__func__, battery->capacity);
+			sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_CHARGING);
+			sec_bat_set_charge(battery, true);
+			battery->charge_limit_stopped = false;
+		}
+	} else if (battery->charge_limit_stopped) {
+		/* limit switched off, or cable removed: give control back */
+		if (!lpcharge && battery->cable_type != POWER_SUPPLY_TYPE_BATTERY &&
+		    battery->status == POWER_SUPPLY_STATUS_DISCHARGING) {
+			dev_info(battery->dev, "%s: charge limit off, resuming charging\n", __func__);
+			sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_CHARGING);
+			sec_bat_set_charge(battery, true);
+		}
+		battery->charge_limit_stopped = false;
+	}
+
 	if (battery->store_mode && !lpcharge && (battery->cable_type != POWER_SUPPLY_TYPE_BATTERY)) {
 
 		dev_info(battery->dev,
@@ -3327,6 +3366,9 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
 			(battery->cable_type == POWER_SUPPLY_TYPE_HMT_CHARGE) ? 1 : 0);
 		break;
+	case BATT_CHARGE_LIMIT:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n", battery->charge_limit);
+		break;
 	default:
 		i = -EINVAL;
 	}
@@ -3839,6 +3881,18 @@ ssize_t sec_bat_store_attrs(
 				wake_lock(&battery->cable_wake_lock);
 				queue_work(battery->monitor_wqueue, &battery->cable_work);
 			}
+			ret = count;
+		}
+		break;
+	case BATT_CHARGE_LIMIT:
+		/* T285: 0 or 100 = off, 20..99 = pause charging at that % */
+		if (sscanf(buf, "%d\n", &x) == 1 && (x == 0 || (x >= 20 && x <= 100))) {
+			battery->charge_limit = (x >= 100) ? 0 : x;
+			dev_info(battery->dev, "%s: charge limit %d\n",
+				__func__, battery->charge_limit);
+			wake_lock(&battery->monitor_wake_lock);
+			queue_delayed_work(battery->monitor_wqueue,
+				&battery->monitor_work, 0);
 			ret = count;
 		}
 		break;

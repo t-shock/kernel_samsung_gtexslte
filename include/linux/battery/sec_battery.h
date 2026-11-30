@@ -189,6 +189,8 @@ struct sec_battery_info {
 	/* test mode */
 	int test_mode;
 	bool store_mode;
+	int charge_limit;		/* T285: 0 = off, else pause charging at this % */
+	bool charge_limit_stopped;	/* T285: charging currently paused by charge_limit */
 	bool factory_mode;
 	bool slate_mode;
 
@@ -347,6 +349,7 @@ enum {
 #endif
 	HMT_TA_CONNECTED,
 	HMT_TA_CHARGE,
+	BATT_CHARGE_LIMIT,
 };
 
 #ifdef CONFIG_OF
